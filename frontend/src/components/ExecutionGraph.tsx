@@ -17,6 +17,7 @@ export interface ExecutionStage {
   status: 'pending' | 'processing' | 'complete' | 'flagged';
   latencyMs?: number;
   detail?: string;
+  cacheHit?: boolean;
 }
 
 interface ExecutionGraphProps {
@@ -58,27 +59,48 @@ export const ExecutionGraph: React.FC<ExecutionGraphProps> = ({
     }
   };
 
+  const completedCount = stages.filter(s => s.status === 'complete' || s.status === 'flagged').length;
+  const progressPct = stages.length > 0 ? Math.round((completedCount / stages.length) * 100) : 0;
+
   return (
     <div className="w-full animate-in fade-in duration-300">
-      <div className="flex items-center justify-between pb-3 border-b border-white/[0.08] mb-3">
-        <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-          <span className="text-xs font-mono font-bold uppercase tracking-wider text-emerald-400">
-            Live Clinical Pipeline
-          </span>
-          {activeDomain && (
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 uppercase">
-              {activeDomain}
+      {/* Header */}
+      <div className="pb-3 border-b border-white/[0.08] mb-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-2 h-2 rounded-full bg-emerald-400 animate-ping flex-shrink-0" />
+            <span className="text-xs font-mono font-bold uppercase tracking-wider text-emerald-400 truncate">
+              Live Clinical Pipeline
             </span>
-          )}
+          </div>
+          <span className="text-[10px] font-mono text-zinc-400 flex-shrink-0">
+            {completedCount}/{stages.length}
+          </span>
         </div>
-        <span className="text-[10px] font-mono text-zinc-400">
-          SSE Real-Time Execution
-        </span>
+
+        <div className="flex items-center justify-between gap-2">
+          {activeDomain ? (
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 uppercase truncate">
+              {activeDomain.replace(/_/g, ' ')}
+            </span>
+          ) : (
+            <span className="text-[10px] font-mono text-zinc-500">SSE Real-Time</span>
+          )}
+          <span className="text-[10px] font-mono text-emerald-400/80">{progressPct}%</span>
+        </div>
+
+        {/* Progress Bar */}
+        <div className="w-full h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+          <div
+            className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-300"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
       </div>
 
-      <div className="flex flex-col gap-2">
-        {stages.map((st) => {
+      {/* Vertical Stage List */}
+      <div className="relative flex flex-col gap-2">
+        {stages.map((st, idx) => {
           const isComplete = st.status === 'complete';
           const isProcessing = st.status === 'processing';
           const isFlagged = st.status === 'flagged';
@@ -86,22 +108,22 @@ export const ExecutionGraph: React.FC<ExecutionGraphProps> = ({
           return (
             <div
               key={st.id}
-              className={`flex items-center gap-2.5 p-2 rounded-xl border transition-all ${
+              className={`relative flex items-center gap-3 p-2.5 rounded-xl border transition-all ${
                 isProcessing
-                  ? 'bg-emerald-500/10 border-emerald-500/60 shadow-[0_0_10px_rgba(16,185,129,0.15)]'
+                  ? 'bg-emerald-500/10 border-emerald-500/60 shadow-[0_0_12px_rgba(16,185,129,0.18)]'
                   : isComplete
-                  ? 'bg-emerald-950/20 border-emerald-500/30'
+                  ? 'bg-emerald-950/25 border-emerald-500/35'
                   : isFlagged
-                  ? 'bg-amber-950/30 border-amber-500/40'
-                  : 'bg-white/[0.02] border-white/[0.05] opacity-50'
+                  ? 'bg-amber-950/30 border-amber-500/45'
+                  : 'bg-white/[0.02] border-white/[0.06] opacity-55'
               }`}
             >
               <div
-                className={`p-1.5 rounded-lg flex-shrink-0 ${
+                className={`p-2 rounded-lg flex-shrink-0 ${
                   isProcessing
                     ? 'bg-emerald-500/20 text-emerald-400'
                     : isComplete
-                    ? 'bg-emerald-500/10 text-emerald-400'
+                    ? 'bg-emerald-500/15 text-emerald-400'
                     : isFlagged
                     ? 'bg-amber-500/20 text-amber-400'
                     : 'bg-white/5 text-zinc-500'
@@ -110,13 +132,20 @@ export const ExecutionGraph: React.FC<ExecutionGraphProps> = ({
                 {getStageIcon(st.id, st.status)}
               </div>
               <div className="flex-1 min-w-0">
-                <div className="text-[11px] font-semibold text-zinc-200 truncate">{st.name}</div>
-                <div className="text-[9px] font-mono text-zinc-400 truncate">
-                  {isProcessing ? 'Executing...' : st.detail || (isComplete ? 'Complete' : 'Queued')}
+                <div className="flex items-center gap-1.5">
+                  <div className="text-xs font-semibold text-zinc-100 truncate">{st.name}</div>
+                  {st.cacheHit && (
+                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 flex-shrink-0">
+                      ⚡ CACHED
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">
+                  {isProcessing ? (st.detail || 'Executing...') : st.detail || (isComplete ? 'Complete' : 'Queued')}
                 </div>
               </div>
               {st.latencyMs !== undefined && (
-                <span className="text-[9px] font-mono text-zinc-500 flex-shrink-0">{st.latencyMs}ms</span>
+                <span className="text-[10px] font-mono text-zinc-400 flex-shrink-0">{st.latencyMs}ms</span>
               )}
             </div>
           );
