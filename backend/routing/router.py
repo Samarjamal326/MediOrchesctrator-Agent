@@ -1,10 +1,38 @@
 import json
 import re
-from typing import List
+import math
+from typing import List, Optional, Tuple
 from config import settings
 from core.llm import llm_service
 
+# ── Domain descriptions used for embedding-based routing ──────────────────────
+DOMAIN_DESCRIPTIONS = {
+    "general_medicine":  "general health symptoms fever cold flu infection fatigue body pain common illness",
+    "nutrition":         "diet food nutrition weight calories vitamins minerals supplements eating habits",
+    "dermatology":       "skin hair nails rash acne eczema psoriasis itching lesion wound burn",
+    "dentistry":         "teeth tooth gum dental oral mouth cavity jaw toothache braces",
+    "cardiology":        "heart chest pain blood pressure palpitations cardiac arrhythmia cholesterol",
+    "orthopedics":       "bone joint muscle fracture spine back pain arthritis knee hip shoulder",
+    "neurology":         "brain nerve headache migraine seizure stroke memory dizziness numbness",
+    "mental_health":     "anxiety depression stress mental mood sleep insomnia panic disorder",
+    "pharmacy":          "medication drug prescription dose side effects interaction pharmacy",
+    "emergency":         "emergency urgent critical severe accident trauma overdose unconscious",
+    "womens_health":     "women pregnancy menstrual period fertility gynecology breast menopause",
+    "pathology":         "blood test lab results biopsy diagnosis cancer tumor pathology report",
+}
+
+def _cosine_similarity(a: List[float], b: List[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    mag_a = math.sqrt(sum(x * x for x in a))
+    mag_b = math.sqrt(sum(y * y for y in b))
+    if mag_a == 0 or mag_b == 0:
+        return 0.0
+    return dot / (mag_a * mag_b)
+
+
 class IntentRouter:
+    CONFIDENCE_THRESHOLD = 0.30   # cosine score above this → skip LLM call
+
     def __init__(
         self,
         allowed_domains: List[str] = settings.ALLOWED_DOMAINS,
@@ -12,7 +40,53 @@ class IntentRouter:
     ):
         self.allowed_domains = allowed_domains
         self.default_domain = default_domain
+        self._domain_embeddings: Optional[dict] = None   # lazy-loaded
 
+    # ── Embedding helpers ──────────────────────────────────────────────────────
+    def _get_embedder(self):
+        from rag.embeddings import local_embeddings
+        return local_embeddings
+
+    def _load_domain_embeddings(self) -> dict:
+        """Embed all domain descriptions once and cache them."""
+        if self._domain_embeddings is not None:
+            return self._domain_embeddings
+        embedder = self._get_embedder()
+        self._domain_embeddings = {}
+        for domain in self.allowed_domains:
+            desc = DOMAIN_DESCRIPTIONS.get(domain, domain.replace("_", " "))
+            try:
+                self._domain_embeddings[domain] = embedder.embed_query(desc)
+            except Exception:
+                self._domain_embeddings[domain] = None
+        return self._domain_embeddings
+
+    def _embedding_classify(self, query: str) -> Tuple[str, float]:
+        """
+        Returns (best_domain, confidence_score).
+        confidence_score is the cosine similarity of the query embedding
+        against the best-matching domain description.
+        """
+        try:
+            embedder = self._get_embedder()
+            domain_embs = self._load_domain_embeddings()
+            query_emb = embedder.embed_query(query)
+
+            best_domain = self.default_domain
+            best_score = -1.0
+            for domain, emb in domain_embs.items():
+                if emb is None:
+                    continue
+                score = _cosine_similarity(query_emb, emb)
+                if score > best_score:
+                    best_score = score
+                    best_domain = domain
+            return best_domain, best_score
+        except Exception as e:
+            print(f"[Router] Embedding classify failed: {e}")
+            return self.default_domain, 0.0
+
+    # ── LLM fallback ──────────────────────────────────────────────────────────
     def _build_system_prompt(self) -> str:
         domain_list = ", ".join(f'"{d}"' for d in self.allowed_domains)
         return (
@@ -32,31 +106,37 @@ class IntentRouter:
                     return candidate
         except json.JSONDecodeError:
             pass
-
         match = re.search(r'\{.*?"domain"\s*:\s*"([^"]+)".*?\}', text, re.DOTALL)
         if match:
             candidate = match.group(1).strip().lower()
             if candidate in self.allowed_domains:
                 return candidate
-
         for domain in self.allowed_domains:
             if domain in text.lower():
                 return domain
-
         return self.default_domain
 
+    # ── Main classify method ───────────────────────────────────────────────────
     async def classify(self, query: str) -> str:
-        system_prompt = self._build_system_prompt()
-        user_prompt = f"Query: {query}"
+        # 1. Fast embedding-based routing
+        emb_domain, confidence = self._embedding_classify(query)
+        print(f"[Router] Embedding → {emb_domain} (score={confidence:.3f})")
 
+        if confidence >= self.CONFIDENCE_THRESHOLD:
+            print(f"[Router] High confidence — skipping LLM call")
+            return emb_domain
+
+        # 2. Low confidence → LLM fallback
+        print(f"[Router] Low confidence — falling back to LLM classifier")
         try:
+            system_prompt = self._build_system_prompt()
             raw_response = await llm_service.generate_response(
-                prompt=user_prompt,
+                prompt=f"Query: {query}",
                 system_prompt=system_prompt,
                 temperature=0.0
             )
             return self._parse_response(raw_response)
         except Exception:
-            return self.default_domain
+            return emb_domain  # use embedding result as last resort
 
 intent_router = IntentRouter()
