@@ -16,8 +16,12 @@ class BaseAgent:
         self.temperature = temperature
 
     def _build_augmented_context(self, query: str, context: Optional[str] = None) -> Optional[str]:
+        # If the orchestrator already injected RAG context, don't duplicate the retrieval
+        if context and "CLINICAL EVIDENCE" in context:
+            return context
+
         # Active RAG retrieval across domain knowledge (NIH MedQuAD & clinical monographs)
-        rag_hits = clinical_retriever.retrieve(query=query, domain=self.domain, top_k=2)
+        rag_hits = clinical_retriever.retrieve(query=query, domain=self.domain, top_k=3)
         rag_context = clinical_retriever.format_for_prompt(rag_hits)
 
         augmented = context or ""
