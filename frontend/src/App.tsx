@@ -195,6 +195,7 @@ export default function App() {
       { id: '00_INPUT_SAFETY', name: 'Input Guardrail', label: 'PII & Injection Scan', status: 'processing' },
       { id: '01_QUERY_INGESTION', name: 'Query Ingestion', label: 'Protocol Ingestion', status: 'pending' },
       { id: '02_INTENT_ROUTER', name: 'Intent Classifier', label: 'Taxonomy Routing', status: 'pending' },
+      { id: '03b_RAG_RERANKER', name: 'RAG Reranker', label: 'Vector + Lexical Rerank', status: 'pending' },
       { id: '03_CLINICAL_SPECIALIST', name: 'Clinical Specialist', label: 'Synthesis & RAG', status: 'pending' },
       { id: '04_SAFETY_GATE', name: 'Triage Gate', label: 'Acuity Red-Flag Scan', status: 'pending' },
       { id: '05_OUTPUT_SAFETY_GUARDRAILS', name: 'Output Guardrail', label: 'Dosage & Drug Interaction', status: 'pending' },
@@ -254,19 +255,27 @@ export default function App() {
               ));
             } else if (ev.type === 'stage_start') {
               setExecutionStages(prev => prev.map(st =>
-                st.id === ev.stage ? { ...st, status: 'processing', detail: 'Running...' } : st
+                st.id === ev.stage ? { ...st, status: 'processing', detail: ev.label || 'Running...' } : st
               ));
             } else if (ev.type === 'stage_complete') {
-              setExecutionStages(prev => prev.map(st =>
-                st.id === ev.stage
-                  ? {
-                      ...st,
-                      status: ev.data?.status === 'FLAGGED' ? 'flagged' : 'complete',
-                      latencyMs: ev.data?.latency_ms,
-                      detail: ev.data?.status === 'FLAGGED' ? 'Flags Detected' : (ev.data?.decision || 'Complete')
-                    }
-                  : st
-              ));
+              setExecutionStages(prev => prev.map(st => {
+                if (st.id !== ev.stage) return st;
+                let dynamicDetail = ev.data?.detail || ev.data?.decision || 'Complete';
+                if (ev.data?.status === 'FLAGGED') {
+                  dynamicDetail = 'Flags Detected';
+                } else if (ev.stage === '02_INTENT_ROUTER' && ev.data?.classified_domain && !ev.data?.cache_hit) {
+                  dynamicDetail = `Routed → ${String(ev.data.classified_domain).replace('_', ' ')}`;
+                } else if (ev.stage === '03_CLINICAL_SPECIALIST' && typeof ev.data?.rag_hits === 'number' && !ev.data?.cache_hit) {
+                  dynamicDetail = `${ev.data.rag_hits} RAG docs retrieved`;
+                }
+                return {
+                  ...st,
+                  status: ev.data?.status === 'FLAGGED' ? 'flagged' : 'complete',
+                  latencyMs: ev.data?.latency_ms,
+                  cacheHit: Boolean(ev.data?.cache_hit),
+                  detail: dynamicDetail,
+                };
+              }));
 
               if (ev.stage === '02_INTENT_ROUTER' && ev.data?.classified_domain) {
                 setCurrentRoutedDomain(ev.data.classified_domain);
