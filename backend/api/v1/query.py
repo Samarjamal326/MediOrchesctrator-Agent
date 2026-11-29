@@ -4,6 +4,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from core.llm import OllamaServiceError
 from core.orchestrator import query_orchestrator, UnsupportedDomainError
+from core.pipeline import run_graph_stream          # ← LangGraph pipeline
 from core.memory import ConversationMemory
 from safety.input_safety import validate_input as check_input_safety
 from config import settings
@@ -200,7 +201,7 @@ async def handle_query_stream(request: QueryRequest):
         execution_trace = None
 
         try:
-            async for event in query_orchestrator.run_stream(
+            async for event in run_graph_stream(
                 query=safe_query,
                 context=prior_context if prior_context else None,
                 user_id=user_id,
