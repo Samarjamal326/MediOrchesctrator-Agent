@@ -33,6 +33,7 @@ from safety.input_safety import validate_input as check_input_safety
 from safety.output_safety import validate_output as check_output_safety
 from safety.response_validator import response_validator, EMERGENCY_RED_FLAGS
 from rag.retriever import clinical_retriever
+from rag.reranker import clinical_reranker
 from observability.tracer import tracer
 from cache.response_cache import response_cache
 from cache.semantic_cache import semantic_cache
@@ -140,13 +141,14 @@ def node_select_agent(state: PipelineState) -> PipelineState:
 
 
 def node_rag_retrieve(state: PipelineState) -> PipelineState:
-    """Stage 03a: ChromaDB similarity search for domain knowledge (with RAG cache)."""
+    """Stage 03a: ChromaDB similarity search + reranking (with RAG cache)."""
     t0 = time.time()
     query = state.get("safe_query") or state["query"]
     domain = state.get("domain", "general_medicine")
     hits = rag_cache.get(query=query, domain=domain, top_k=3)
     if hits is None:
-        hits = clinical_retriever.retrieve(query=query, domain=domain, top_k=3)
+        raw_hits = clinical_retriever.retrieve(query=query, domain=domain, top_k=6)
+        hits = clinical_reranker.rerank(query=query, hits=raw_hits, top_k=3)
         rag_cache.set(query=query, domain=domain, hits=hits, top_k=3)
     sources = list({h.get("metadata", {}).get("source", "Clinical Knowledge Base") for h in hits})
     rag_ctx = clinical_retriever.format_for_prompt(hits)
@@ -446,22 +448,31 @@ async def run_graph_stream(
     # --- cache check (exact match, then semantic similarity) ---
     has_ctx = bool(context)
     safe_q = state.get("safe_query") or query
-    cached = response_cache.get(safe_q, has_context=has_ctx) or semantic_cache.get(safe_q, has_context=has_ctx)
+    cache_type = None
+    cached = response_cache.get(safe_q, has_context=has_ctx)
     if cached is not None:
-        yield {"type": "stage_start",    "stage": "02_INTENT_ROUTER", "label": "Cache Hit", "status": "PROCESSING"}
-        yield {"type": "stage_complete", "stage": "02_INTENT_ROUTER", "label": f"Specialist: {cached['domain'].upper()} (Cached)", "data": {"classified_domain": cached["domain"], "cache_hit": True, "status": "CLASSIFIED"}}
+        cache_type = "exact"
+    else:
+        cached = semantic_cache.get(safe_q, has_context=has_ctx)
+        if cached is not None:
+            cache_type = "semantic"
+
+    if cached is not None:
+        recall_label = "Exact Cache Recall" if cache_type == "exact" else "Semantic Cache Recall"
+        yield {"type": "stage_start",    "stage": "02_INTENT_ROUTER", "label": recall_label, "status": "PROCESSING"}
+        yield {"type": "stage_complete", "stage": "02_INTENT_ROUTER", "label": f"Specialist: {cached['domain'].upper()} ({recall_label})", "data": {"classified_domain": cached["domain"], "cache_hit": True, "cache_type": cache_type, "detail": recall_label, "status": "CLASSIFIED"}}
         for ch in cached["response"]:
             yield {"type": "token", "token": ch}
-        yield {"type": "stage_complete", "stage": "03_CLINICAL_SPECIALIST", "label": "Cached Response", "data": {"cache_hit": True, "status": "SYNTHESIZED"}}
-        yield {"type": "stage_complete", "stage": "04_SAFETY_GATE", "label": "Triage Gate", "data": {"status": "PASS"}}
-        yield {"type": "stage_complete", "stage": "05_OUTPUT_SAFETY_GUARDRAILS", "label": "Output Guardrail", "data": {"status": "PASS"}}
+        yield {"type": "stage_complete", "stage": "03_CLINICAL_SPECIALIST", "label": recall_label, "data": {"cache_hit": True, "cache_type": cache_type, "detail": f"Recalled ({cache_type})", "status": "SYNTHESIZED"}}
+        yield {"type": "stage_complete", "stage": "04_SAFETY_GATE", "label": "Triage Gate", "data": {"detail": "Verified (Cached)", "status": "PASS"}}
+        yield {"type": "stage_complete", "stage": "05_OUTPUT_SAFETY_GUARDRAILS", "label": "Output Guardrail", "data": {"detail": "Verified (Cached)", "status": "PASS"}}
         yield {
             "type": "complete",
             "domain": cached["domain"],
             "response": cached["response"],
             "is_safe": cached.get("is_safe", True),
             "safety_note": cached.get("safety_note"),
-            "execution_trace": {"total_latency_ms": round((time.time() - start) * 1000, 2), "cache_hit": True},
+            "execution_trace": {"total_latency_ms": round((time.time() - start) * 1000, 2), "cache_hit": True, "cache_type": cache_type},
         }
         return
 
@@ -475,9 +486,11 @@ async def run_graph_stream(
     # --- select_agent ---
     state = node_select_agent(state)
 
-    # --- rag_retrieve ---
+    # --- rag_retrieve + rerank ---
     yield {"type": "stage_start", "stage": "03_CLINICAL_SPECIALIST", "label": f"Consulting {state['domain']} Knowledge Base", "status": "PROCESSING"}
     state = node_rag_retrieve(state)
+    yield {"type": "stage_start", "stage": "03b_RAG_RERANKER", "label": "Reranking Clinical Evidence", "status": "PROCESSING"}
+    yield {"type": "stage_complete", "stage": "03b_RAG_RERANKER", "label": "Evidence Reranked", "data": {"detail": f"Top {len(state.get('rag_hits', []))} of 6 chunks", "latency_ms": state.get("rag_latency_ms", 0), "status": "COMPLETE"}}
 
     # --- generate (streaming) ---
     t_gen = time.time()
