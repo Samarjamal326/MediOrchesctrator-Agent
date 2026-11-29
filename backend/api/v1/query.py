@@ -1,4 +1,5 @@
 import json
+import re
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -10,6 +11,17 @@ from safety.input_safety import validate_input as check_input_safety
 from config import settings
 
 router = APIRouter(prefix="/v1", tags=["Query"])
+
+
+def _make_chat_title(query: str) -> str:
+    """Generate a concise 2-5 word clinical summary title from a user query."""
+    cleaned = re.sub(r"^(i have|i've been having|i am having|what could cause|what causes|why do i have|can you tell me about|please help with|tell me about)\s+", "", query.strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned).strip()
+    words = [w for w in cleaned.split() if w.lower() not in {"a", "an", "the", "my", "for", "past", "days", "weeks", "and", "or", "is", "are", "this"}]
+    if not words:
+        words = query.strip().split()
+    summary = " ".join(words[:4]).title()
+    return summary[:32].strip() or "Clinical Consultation"
 
 class QueryRequest(BaseModel):
     query: str
@@ -68,13 +80,13 @@ async def handle_query(request: QueryRequest):
 
     # If no conversation_id, create a new conversation thread
     if not conv_id:
-        title = safe_query[:45].strip() + ("..." if len(safe_query) > 45 else "")
+        title = _make_chat_title(safe_query)
         new_conv = ConversationMemory.create_conversation(user_id=user_id, title=title)
         conv_id = new_conv["id"]
     else:
         existing = ConversationMemory.get_conversation(conv_id)
         if not existing:
-            title = safe_query[:45].strip() + ("..." if len(safe_query) > 45 else "")
+            title = _make_chat_title(safe_query)
             new_conv = ConversationMemory.create_conversation(user_id=user_id, title=title)
             conv_id = new_conv["id"]
 
@@ -170,13 +182,13 @@ async def handle_query_stream(request: QueryRequest):
 
     # 3. Create or resolve conversation
     if not conv_id:
-        title = safe_query[:45].strip() + ("..." if len(safe_query) > 45 else "")
+        title = _make_chat_title(safe_query)
         new_conv = ConversationMemory.create_conversation(user_id=user_id, title=title)
         conv_id = new_conv["id"]
     else:
         existing = ConversationMemory.get_conversation(conv_id)
         if not existing:
-            title = safe_query[:45].strip() + ("..." if len(safe_query) > 45 else "")
+            title = _make_chat_title(safe_query)
             new_conv = ConversationMemory.create_conversation(user_id=user_id, title=title)
             conv_id = new_conv["id"]
 
