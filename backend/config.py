@@ -9,7 +9,7 @@ load_dotenv(os.path.join(root_dir, ".env"))
 class Settings:
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
-    OLLAMA_TIMEOUT: float = float(os.getenv("OLLAMA_TIMEOUT", "60.0"))
+    OLLAMA_TIMEOUT: float = float(os.getenv("OLLAMA_TIMEOUT", "180.0"))
 
     # Supabase Integration (falls back to local SQLite if empty)
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
