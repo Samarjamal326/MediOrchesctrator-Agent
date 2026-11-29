@@ -109,12 +109,12 @@ export const ChatbotPage: React.FC<ChatbotPageProps> = ({
       <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[85%] h-[350px] bg-[radial-gradient(ellipse_60%_50%_at_50%_0%,rgba(16,185,129,0.09),transparent_70%)] dark:bg-[radial-gradient(ellipse_60%_50%_at_50%_0%,rgba(16,185,129,0.06),transparent_70%)] pointer-events-none" />
 
       {/* Main Dual-Pane Window (Sidebar + Chat Console) */}
-      <div className="relative z-10 w-full max-w-6xl rounded-2xl border border-emerald-900/15 dark:border-emerald-500/20 bg-white/95 dark:bg-[#0c120e]/95 backdrop-blur-xl shadow-2xl overflow-hidden flex flex-row" style={{ height: 'calc(100vh - 120px)', minHeight: 650 }}>
+      <div className="relative z-10 w-full max-w-[1440px] rounded-2xl border border-emerald-900/15 dark:border-emerald-500/20 bg-white/95 dark:bg-[#0c120e]/95 backdrop-blur-xl shadow-2xl overflow-hidden flex flex-row" style={{ height: 'calc(100vh - 110px)', minHeight: 620 }}>
         
         {/* ================= LEFT SIDEBAR (ChatGPT Style) ================= */}
         <aside
           className={`${
-            sidebarOpen ? 'w-72 sm:w-80' : 'w-0'
+            sidebarOpen ? 'w-64' : 'w-0'
           } flex flex-col flex-shrink-0 transition-all duration-300 ease-in-out border-r border-emerald-900/10 dark:border-white/[0.08] bg-[#f8faf8] dark:bg-[#0a0f0c] overflow-hidden`}
         >
           {/* Sidebar Top: New Chat Button */}
@@ -391,11 +391,8 @@ export const ChatbotPage: React.FC<ChatbotPageProps> = ({
 
             {/* ===== RIGHT PIPELINE PANEL ===== */}
             {executionStages && executionStages.length > 0 && (
-              <aside className="w-60 xl:w-64 flex-shrink-0 border-l border-emerald-900/10 dark:border-emerald-500/20 bg-[#080d0a] overflow-y-auto custom-scrollbar transition-all duration-300 flex flex-col">
-                <div className="px-3 py-2.5 border-b border-emerald-500/15 flex-shrink-0">
-                  <span className="text-[9px] font-mono font-bold uppercase tracking-widest text-emerald-500/70">Live Pipeline</span>
-                </div>
-                <div className="p-2 flex-1">
+              <aside className="w-80 xl:w-96 flex-shrink-0 border-l border-emerald-900/10 dark:border-emerald-500/20 bg-[#080d0a] overflow-y-auto custom-scrollbar transition-all duration-300 flex flex-col">
+                <div className="p-3.5 flex-1">
                   <ExecutionGraph
                     stages={executionStages}
                     activeDomain={currentRoutedDomain}
