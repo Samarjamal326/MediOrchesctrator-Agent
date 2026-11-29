@@ -59,7 +59,7 @@ export const ExecutionGraph: React.FC<ExecutionGraphProps> = ({
   };
 
   return (
-    <div className="w-full bg-zinc-900/90 border border-emerald-500/20 rounded-2xl p-4 shadow-xl backdrop-blur-md animate-in fade-in slide-in-from-top-2 duration-300">
+    <div className="w-full animate-in fade-in duration-300">
       <div className="flex items-center justify-between pb-3 border-b border-white/[0.08] mb-3">
         <div className="flex items-center gap-2">
           <div className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
@@ -77,7 +77,7 @@ export const ExecutionGraph: React.FC<ExecutionGraphProps> = ({
         </span>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+      <div className="flex flex-col gap-2">
         {stages.map((st) => {
           const isComplete = st.status === 'complete';
           const isProcessing = st.status === 'processing';
@@ -86,9 +86,9 @@ export const ExecutionGraph: React.FC<ExecutionGraphProps> = ({
           return (
             <div
               key={st.id}
-              className={`flex flex-col p-2.5 rounded-xl border transition-all text-left ${
+              className={`flex items-center gap-2.5 p-2 rounded-xl border transition-all ${
                 isProcessing
-                  ? 'bg-emerald-500/10 border-emerald-500/60 shadow-[0_0_12px_rgba(16,185,129,0.2)]'
+                  ? 'bg-emerald-500/10 border-emerald-500/60 shadow-[0_0_10px_rgba(16,185,129,0.15)]'
                   : isComplete
                   ? 'bg-emerald-950/20 border-emerald-500/30'
                   : isFlagged
@@ -96,36 +96,28 @@ export const ExecutionGraph: React.FC<ExecutionGraphProps> = ({
                   : 'bg-white/[0.02] border-white/[0.05] opacity-50'
               }`}
             >
-              <div className="flex items-center justify-between mb-1.5">
-                <div
-                  className={`p-1 rounded-lg ${
-                    isProcessing
-                      ? 'bg-emerald-500/20 text-emerald-400'
-                      : isComplete
-                      ? 'bg-emerald-500/10 text-emerald-400'
-                      : isFlagged
-                      ? 'bg-amber-500/20 text-amber-400'
-                      : 'bg-white/5 text-zinc-500'
-                  }`}
-                >
-                  {getStageIcon(st.id, st.status)}
+              <div
+                className={`p-1.5 rounded-lg flex-shrink-0 ${
+                  isProcessing
+                    ? 'bg-emerald-500/20 text-emerald-400'
+                    : isComplete
+                    ? 'bg-emerald-500/10 text-emerald-400'
+                    : isFlagged
+                    ? 'bg-amber-500/20 text-amber-400'
+                    : 'bg-white/5 text-zinc-500'
+                }`}
+              >
+                {getStageIcon(st.id, st.status)}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="text-[11px] font-semibold text-zinc-200 truncate">{st.name}</div>
+                <div className="text-[9px] font-mono text-zinc-400 truncate">
+                  {isProcessing ? 'Executing...' : st.detail || (isComplete ? 'Complete' : 'Queued')}
                 </div>
-                {st.latencyMs !== undefined && (
-                  <span className="text-[9px] font-mono text-zinc-400">
-                    {st.latencyMs}ms
-                  </span>
-                )}
               </div>
-
-              <div className="text-[11px] font-semibold text-zinc-200 truncate">
-                {st.name}
-              </div>
-
-              <div className="text-[10px] font-mono text-zinc-400 truncate mt-0.5">
-                {isProcessing
-                  ? 'Executing...'
-                  : st.detail || (isComplete ? 'Clear' : 'Queued')}
-              </div>
+              {st.latencyMs !== undefined && (
+                <span className="text-[9px] font-mono text-zinc-500 flex-shrink-0">{st.latencyMs}ms</span>
+              )}
             </div>
           );
         })}
