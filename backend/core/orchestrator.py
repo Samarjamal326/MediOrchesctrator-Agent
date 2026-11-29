@@ -6,6 +6,7 @@ from routing.agent_selector import agent_selector
 from safety.response_validator import response_validator, ResponseValidator
 from safety.output_safety import validate_output as check_output_safety
 from observability.tracer import tracer
+from rag.retriever import clinical_retriever
 
 class UnsupportedDomainError(Exception):
     pass
@@ -79,9 +80,14 @@ class QueryOrchestrator:
                 f"The query was classified as '{domain}' but this domain is not yet supported."
             )
 
+        # Pre-fetch RAG for telemetry
+        rag_hits = clinical_retriever.retrieve(query=query, domain=domain, top_k=3)
+        rag_sources = list({h.get("metadata", {}).get("source", "Clinical Knowledge Base") for h in rag_hits})
+        rag_context_text = clinical_retriever.format_for_prompt(rag_hits)
+
         raw_response = await agent.process(
             query=query,
-            context=context,
+            context=((context + "\n\n" if context else "") + rag_context_text) if rag_context_text else context,
             model=model,
             api_key=api_key,
             api_base=api_base,
@@ -90,7 +96,9 @@ class QueryOrchestrator:
         agent_trace = {
             "stage": "03_CLINICAL_SPECIALIST",
             "agent_name": agent.domain,
-            "decision": "Formulated clinical differential & evidence-based considerations with conversation memory",
+            "decision": "Formulated clinical differential & evidence-based considerations with RAG grounding",
+            "rag_hits": len(rag_hits),
+            "rag_sources": rag_sources,
             "output_chars": len(raw_response),
             "latency_ms": round((time.time() - t2) * 1000, 2),
             "status": "SYNTHESIZED"
@@ -263,6 +271,14 @@ class QueryOrchestrator:
                 f"The query was classified as '{domain}' but this domain is not yet supported."
             )
 
+        # Pre-fetch RAG hits so we can report sources in the SSE stage event
+        # (base_agent also retrieves internally — this is a lightweight probe for telemetry only)
+        rag_hits = clinical_retriever.retrieve(query=query, domain=domain, top_k=3)
+        rag_sources = list({
+            h.get("metadata", {}).get("source", "Clinical Knowledge Base")
+            for h in rag_hits
+        })
+
         # Stream tokens in real time from the agent
         accumulated_chunks = []
         async for chunk in agent.process_stream(
@@ -285,6 +301,8 @@ class QueryOrchestrator:
             "stage": "03_CLINICAL_SPECIALIST",
             "agent_name": agent.domain,
             "decision": "Formulated differential with memory and active RAG grounding",
+            "rag_hits": len(rag_hits),
+            "rag_sources": rag_sources,
             "output_chars": len(raw_response),
             "latency_ms": round((time.time() - t2) * 1000, 2),
             "status": "SYNTHESIZED"
