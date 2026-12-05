@@ -16,11 +16,17 @@ class BaseAgent:
         self.temperature = temperature
 
     def _build_augmented_context(self, query: str, context: Optional[str] = None) -> Optional[str]:
-        # If the orchestrator already injected RAG context, don't duplicate the retrieval
-        if context and "CLINICAL EVIDENCE" in context:
+        # If the orchestrator already injected RAG context (pipeline.py does this),
+        # skip secondary retrieval to avoid duplicating clinical evidence in the prompt.
+        if context and (
+            "internal reasoning only" in context
+            or "INTERNAL CLINICAL REFERENCE" in context
+            or "CLINICAL EVIDENCE" in context
+            or "specialist note" in context
+        ):
             return context
 
-        # Active RAG retrieval across domain knowledge (NIH MedQuAD & clinical monographs)
+        # Fallback RAG retrieval (only used when pipeline did NOT already retrieve)
         rag_hits = clinical_retriever.retrieve(query=query, domain=self.domain, top_k=3)
         rag_context = clinical_retriever.format_for_prompt(rag_hits)
 
@@ -28,9 +34,10 @@ class BaseAgent:
         if rag_context:
             augmented = (
                 f"{augmented}\n\n"
-                f"### [CLINICAL EVIDENCE & THEORETICAL MONOGRAPHS: {self.domain.upper()}]\n"
-                f"{rag_context}\n"
-                f"Incorporate relevant pathophysiological considerations and clinical guidelines from the evidence above."
+                "SYSTEM INSTRUCTION: The clinical reference below is for your internal reasoning only. "
+                "NEVER copy, quote, or print any source label, header, or bracket-tag. "
+                "Write a natural, patient-friendly response as if you already know this information.\n\n"
+                f"{rag_context}"
             ).strip()
         return augmented if augmented else None
 

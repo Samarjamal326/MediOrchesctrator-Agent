@@ -32,14 +32,19 @@ class ClinicalRetriever:
             return []
 
     def format_for_prompt(self, hits: List[Dict[str, Any]]) -> str:
+        """Format RAG hits as numbered evidence snippets for LLM context injection.
+
+        Uses plain-text evidence markers (not bracket-headers) to prevent
+        small LLMs from echoing source citations verbatim in their response.
+        """
         if not hits:
             return ""
         sections = []
         for i, h in enumerate(hits, 1):
-            src = h.get("metadata", {}).get("source", "Clinical Knowledge Base")
             item_name = h.get("metadata", {}).get("item_name", "")
-            header = f"[Source {i}: {src}" + (f" - {item_name}]" if item_name else "]")
-            sections.append(f"{header}\n{h['content']}")
+            topic = f" — {item_name}" if item_name else ""
+            # Use a neutral, non-bracket prefix so LLMs don't quote it back
+            sections.append(f"Evidence {i}{topic}:\n{h['content']}")
         return "\n\n".join(sections)
 
 clinical_retriever = ClinicalRetriever()
