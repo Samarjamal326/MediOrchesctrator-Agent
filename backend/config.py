@@ -18,7 +18,7 @@ class Settings:
     # Langfuse Observability
     LANGFUSE_PUBLIC_KEY: str = os.getenv("LANGFUSE_PUBLIC_KEY", "")
     LANGFUSE_SECRET_KEY: str = os.getenv("LANGFUSE_SECRET_KEY", "")
-    LANGFUSE_HOST: str = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com")
+    LANGFUSE_HOST: str = os.getenv("LANGFUSE_HOST") or os.getenv("LANGFUSE_BASE_URL") or "https://cloud.langfuse.com"
 
     # Cloud LLM Provider Keys (system-level fallbacks — user keys take priority)
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
