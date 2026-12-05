@@ -64,6 +64,7 @@ class PipelineState(TypedDict, total=False):
 
     # ── Routing ────────────────────────────────────────────────────────────────
     domain: str
+    domains: List[str]
     route_latency_ms: float
 
     # ── Agent ──────────────────────────────────────────────────────────────────
@@ -119,12 +120,13 @@ def node_emergency_check(state: PipelineState) -> PipelineState:
 
 
 async def node_route(state: PipelineState) -> PipelineState:
-    """Stage 02: Hybrid embedding + LLM intent classifier."""
+    """Stage 02: Hybrid embedding + LLM intent classifier (supports conditional multi-domain)."""
     t0 = time.time()
-    domain = await intent_router.classify(state.get("safe_query") or state["query"])
+    domains = await intent_router.classify_multi(state.get("safe_query") or state["query"])
     return {
         **state,
-        "domain": domain,
+        "domain": domains[0],
+        "domains": domains,
         "route_latency_ms": round((time.time() - t0) * 1000, 2),
     }
 
@@ -161,23 +163,65 @@ def node_rag_retrieve(state: PipelineState) -> PipelineState:
     }
 
 
-async def node_generate(state: PipelineState) -> PipelineState:
-    """Stage 03b: LLM generation (non-streaming version for graph node)."""
-    t0 = time.time()
-    query = state.get("safe_query") or state["query"]
-    domain = state.get("domain", "general_medicine")
-    agent = agent_selector.select_agent(domain) or agent_selector.select_agent("general_medicine")
+async def _gather_supporting_note(supporting_agent, query: str, state: PipelineState) -> Optional[str]:
+    """Ask the secondary domain specialist for a concise supporting perspective."""
+    try:
+        note = await supporting_agent.process(
+            query=(
+                f"Provide a concise 2-3 sentence supporting "
+                f"{supporting_agent.domain.replace('_', ' ')} perspective for: {query}"
+            ),
+            context=None,
+            model=state.get("model"),
+            api_key=state.get("api_key"),
+            api_base=state.get("api_base"),
+            provider=state.get("provider", "ollama"),
+        )
+        return note.strip() if note else None
+    except Exception as e:
+        print(f"[Multi-Agent] Supporting agent {supporting_agent.domain} skipped: {e}")
+        return None
 
-    # Build context: prior conversation + RAG
+
+def _build_merged_context(
+    state: PipelineState,
+    supporting_domain: Optional[str] = None,
+    support_note: Optional[str] = None,
+) -> Optional[str]:
+    """Combine prior conversation context, RAG evidence, and optional specialist note."""
     context_parts = []
     if state.get("context"):
         context_parts.append(state["context"])
     if state.get("rag_context"):
         context_parts.append(
-            f"### [CLINICAL EVIDENCE: {domain.upper()}]\n{state['rag_context']}\n"
-            "Incorporate relevant clinical guidelines from the evidence above."
+            "SYSTEM INSTRUCTION: The clinical reference below is for your internal reasoning only. "
+            "NEVER copy, quote, or print any header like [CLINICAL EVIDENCE], [Source N], [INTERNAL CLINICAL REFERENCE], "
+            "or any bracket-tag. Write a natural, patient-friendly response as if you already know this information.\n\n"
+            f"{state['rag_context']}"
         )
-    merged_context = "\n\n".join(context_parts) if context_parts else None
+    if support_note and supporting_domain:
+        context_parts.append(
+            f"Supporting {supporting_domain.replace('_', ' ')} specialist note "
+            f"(weave these points naturally into your reply without quoting this label):\n{support_note}"
+        )
+    return "\n\n".join(context_parts) if context_parts else None
+
+
+async def node_generate(state: PipelineState) -> PipelineState:
+    """Stage 03b: LLM generation (non-streaming version for graph node)."""
+    t0 = time.time()
+    query = state.get("safe_query") or state["query"]
+    domains = state.get("domains") or [state.get("domain", "general_medicine")]
+    agents = agent_selector.select_agents(domains)
+    agent = agents[0] if agents else agent_selector.select_agent("general_medicine")
+
+    support_note = None
+    supporting_domain = None
+    if len(agents) > 1:
+        supporting_domain = agents[1].domain
+        support_note = await _gather_supporting_note(agents[1], query, state)
+
+    merged_context = _build_merged_context(state, supporting_domain, support_note)
 
     response = await agent.process(
         query=query,
@@ -393,6 +437,7 @@ async def run_graph_stream(
         "is_emergency": False,
         "pii_found":  [],
         "domain":     "general_medicine",
+        "domains":    ["general_medicine"],
         "rag_hits":   [],
         "rag_sources": [],
         "rag_context": "",
@@ -476,12 +521,16 @@ async def run_graph_stream(
         }
         return
 
-    # --- route ---
+    # --- route (single or multi-domain when required) ---
     yield {"type": "stage_start", "stage": "02_INTENT_ROUTER", "label": "Taxonomy Classification", "status": "PROCESSING"}
     t_route = time.time()
-    state = await node_route(state)
-    tracer.log_span(trace_ctx, name="02_INTENT_ROUTER", as_type="agent", input_data=safe_q, output_data={"domain": state["domain"], "latency_ms": state.get("route_latency_ms", 0)})
-    yield {"type": "stage_complete", "stage": "02_INTENT_ROUTER", "label": f"Specialist: {state['domain'].upper()}", "data": {"classified_domain": state["domain"], "latency_ms": state.get("route_latency_ms", 0), "status": "CLASSIFIED"}}
+    domains = await intent_router.classify_multi(safe_q)
+    primary_domain = domains[0]
+    route_latency = round((time.time() - t_route) * 1000, 2)
+    state = {**state, "domain": primary_domain, "domains": domains, "route_latency_ms": route_latency}
+    route_detail = f"Multi-Agent: {' + '.join(d.replace('_', ' ').upper() for d in domains)}" if len(domains) > 1 else f"Routed → {primary_domain.replace('_', ' ')}"
+    tracer.log_span(trace_ctx, name="02_INTENT_ROUTER", as_type="agent", input_data=safe_q, output_data={"domains": domains, "latency_ms": route_latency})
+    yield {"type": "stage_complete", "stage": "02_INTENT_ROUTER", "label": f"Specialist: {primary_domain.upper()}", "data": {"classified_domain": primary_domain, "domains": domains, "detail": route_detail, "latency_ms": route_latency, "status": "CLASSIFIED"}}
 
     # --- select_agent ---
     state = node_select_agent(state)
@@ -492,24 +541,23 @@ async def run_graph_stream(
     yield {"type": "stage_start", "stage": "03b_RAG_RERANKER", "label": "Reranking Clinical Evidence", "status": "PROCESSING"}
     yield {"type": "stage_complete", "stage": "03b_RAG_RERANKER", "label": "Evidence Reranked", "data": {"detail": f"Top {len(state.get('rag_hits', []))} of 6 chunks", "latency_ms": state.get("rag_latency_ms", 0), "status": "COMPLETE"}}
 
-    # --- generate (streaming) ---
+    # --- generate (streaming, with optional supporting agent collaboration) ---
     t_gen = time.time()
-    domain  = state.get("domain", "general_medicine")
-    agent   = agent_selector.select_agent(domain) or agent_selector.select_agent("general_medicine")
+    agents = agent_selector.select_agents(state.get("domains") or [state.get("domain", "general_medicine")])
+    agent = agents[0] if agents else agent_selector.select_agent("general_medicine")
 
-    context_parts = []
-    if state.get("context"):
-        context_parts.append(state["context"])
-    if state.get("rag_context"):
-        context_parts.append(
-            f"### [CLINICAL EVIDENCE: {domain.upper()}]\n{state['rag_context']}\n"
-            "Incorporate relevant clinical guidelines from the evidence above."
-        )
-    merged_context = "\n\n".join(context_parts) if context_parts else None
+    support_note = None
+    supporting_domain = None
+    if len(agents) > 1:
+        supporting_domain = agents[1].domain
+        yield {"type": "stage_start", "stage": "03_CLINICAL_SPECIALIST", "label": f"Collaborating with {agents[1].name}", "status": "PROCESSING"}
+        support_note = await _gather_supporting_note(agents[1], safe_q, state)
+
+    merged_context = _build_merged_context(state, supporting_domain, support_note)
 
     accumulated: list[str] = []
     async for chunk in agent.process_stream(
-        query=state.get("safe_query") or state["query"],
+        query=safe_q,
         context=merged_context,
         model=state.get("model"),
         api_key=state.get("api_key"),
@@ -524,9 +572,12 @@ async def run_graph_stream(
         "raw_response": "".join(accumulated),
         "gen_latency_ms": round((time.time() - t_gen) * 1000, 2),
     }
+    specialist_label = f"{len(state.get('rag_hits', []))} RAG docs" + (f" + {agents[1].domain.replace('_', ' ')}" if support_note else " retrieved")
     yield {"type": "stage_complete", "stage": "03_CLINICAL_SPECIALIST", "label": "Clinical Synthesis Complete",
-           "data": {"agent_name": state.get("agent_name"), "rag_hits": len(state.get("rag_hits", [])),
-                    "rag_sources": state.get("rag_sources", []), "latency_ms": state["gen_latency_ms"], "status": "SYNTHESIZED"}}
+           "data": {"agent_name": state.get("agent_name"), "multi_agent": bool(support_note),
+                    "collaborators": [a.name for a in agents], "detail": specialist_label,
+                    "rag_hits": len(state.get("rag_hits", [])), "rag_sources": state.get("rag_sources", []),
+                    "latency_ms": state["gen_latency_ms"], "status": "SYNTHESIZED"}}
 
     # --- triage_gate ---
     yield {"type": "stage_start", "stage": "04_SAFETY_GATE", "label": "Triage & Red-Flag Scan", "status": "PROCESSING"}
