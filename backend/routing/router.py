@@ -116,18 +116,45 @@ class IntentRouter:
                 return domain
         return self.default_domain
 
-    # ── Main classify method ───────────────────────────────────────────────────
+    # ── Main classify methods ──────────────────────────────────────────────────
     async def classify(self, query: str) -> str:
-        # 1. Fast embedding-based routing
-        emb_domain, confidence = self._embedding_classify(query)
-        print(f"[Router] Embedding → {emb_domain} (score={confidence:.3f})")
+        domains = await self.classify_multi(query)
+        return domains[0]
 
-        if confidence >= self.CONFIDENCE_THRESHOLD:
-            print(f"[Router] High confidence — skipping LLM call")
-            return emb_domain
+    async def classify_multi(self, query: str) -> List[str]:
+        """
+        Returns [primary_domain] for normal queries, or [primary_domain, secondary_domain]
+        ONLY when the query genuinely spans two domains (secondary >= threshold and
+        within 0.08 cosine similarity of primary).
+        """
+        try:
+            embedder = self._get_embedder()
+            domain_embs = self._load_domain_embeddings()
+            query_emb = embedder.embed_query(query)
 
-        # 2. Low confidence → LLM fallback
-        print(f"[Router] Low confidence — falling back to LLM classifier")
+            scored = []
+            for domain, emb in domain_embs.items():
+                if emb is not None:
+                    scored.append((domain, _cosine_similarity(query_emb, emb)))
+            scored.sort(key=lambda x: x[1], reverse=True)
+
+            if scored:
+                primary_dom, primary_score = scored[0]
+                print(f"[Router] Embedding → {primary_dom} (score={primary_score:.3f})")
+
+                if primary_score >= self.CONFIDENCE_THRESHOLD:
+                    if len(scored) > 1:
+                        sec_dom, sec_score = scored[1]
+                        if sec_score >= self.CONFIDENCE_THRESHOLD and (primary_score - sec_score) <= 0.08:
+                            print(f"[Router] Multi-domain detected → {primary_dom} + {sec_dom} (diff={primary_score - sec_score:.3f})")
+                            return [primary_dom, sec_dom]
+                    print("[Router] High confidence — skipping LLM call")
+                    return [primary_dom]
+        except Exception as e:
+            print(f"[Router] Embedding classify_multi failed: {e}")
+
+        # Low confidence → LLM fallback (single domain)
+        print("[Router] Low confidence — falling back to LLM classifier")
         try:
             system_prompt = self._build_system_prompt()
             raw_response = await llm_service.generate_response(
@@ -135,8 +162,8 @@ class IntentRouter:
                 system_prompt=system_prompt,
                 temperature=0.0
             )
-            return self._parse_response(raw_response)
+            return [self._parse_response(raw_response)]
         except Exception:
-            return emb_domain  # use embedding result as last resort
+            return [self.default_domain]
 
 intent_router = IntentRouter()
