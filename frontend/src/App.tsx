@@ -264,9 +264,16 @@ export default function App() {
                 if (ev.data?.status === 'FLAGGED') {
                   dynamicDetail = 'Flags Detected';
                 } else if (ev.stage === '02_INTENT_ROUTER' && ev.data?.classified_domain && !ev.data?.cache_hit) {
-                  dynamicDetail = `Routed → ${String(ev.data.classified_domain).replace('_', ' ')}`;
-                } else if (ev.stage === '03_CLINICAL_SPECIALIST' && typeof ev.data?.rag_hits === 'number' && !ev.data?.cache_hit) {
-                  dynamicDetail = `${ev.data.rag_hits} RAG docs retrieved`;
+                  const domains: string[] = Array.isArray(ev.data?.domains) ? ev.data.domains : [];
+                  dynamicDetail = domains.length > 1
+                    ? `Multi-Agent: ${domains.map(d => d.replace('_', ' ')).join(' + ')}`
+                    : `Routed → ${String(ev.data.classified_domain).replace('_', ' ')}`;
+                } else if (ev.stage === '03_CLINICAL_SPECIALIST' && !ev.data?.cache_hit) {
+                  if (ev.data?.multi_agent && ev.data?.detail) {
+                    dynamicDetail = ev.data.detail;
+                  } else if (typeof ev.data?.rag_hits === 'number') {
+                    dynamicDetail = `${ev.data.rag_hits} RAG docs retrieved`;
+                  }
                 }
                 return {
                   ...st,
@@ -278,7 +285,8 @@ export default function App() {
               }));
 
               if (ev.stage === '02_INTENT_ROUTER' && ev.data?.classified_domain) {
-                setCurrentRoutedDomain(ev.data.classified_domain);
+                const domains: string[] = Array.isArray(ev.data?.domains) ? ev.data.domains : [];
+                setCurrentRoutedDomain(domains.length > 1 ? domains.join(' + ') : ev.data.classified_domain);
               }
             } else if (ev.type === 'token') {
               accumulatedContent += ev.token;
