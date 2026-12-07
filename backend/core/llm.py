@@ -60,8 +60,11 @@ class LLMService:
             "model": selected_model,
             "messages": messages,
             "stream": stream,
+            "keep_alive": "10m",
             "options": {
-                "temperature": temperature
+                "temperature": temperature,
+                "num_ctx": 2048,
+                "num_predict": 450,
             }
         }
 
@@ -166,8 +169,11 @@ class LLMService:
             "model": selected_model,
             "messages": messages,
             "stream": True,
+            "keep_alive": "10m",
             "options": {
-                "temperature": temperature
+                "temperature": temperature,
+                "num_ctx": 2048,
+                "num_predict": 450,
             }
         }
 

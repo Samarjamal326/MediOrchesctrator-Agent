@@ -43,8 +43,11 @@ class ClinicalRetriever:
         for i, h in enumerate(hits, 1):
             item_name = h.get("metadata", {}).get("item_name", "")
             topic = f" — {item_name}" if item_name else ""
-            # Use a neutral, non-bracket prefix so LLMs don't quote it back
-            sections.append(f"Evidence {i}{topic}:\n{h['content']}")
+            # Cap chunk length to keep local LLM prompt eval fast and focused
+            content = (h.get("content") or "").strip()
+            if len(content) > 450:
+                content = content[:450].rsplit(" ", 1)[0] + "..."
+            sections.append(f"Evidence {i}{topic}:\n{content}")
         return "\n\n".join(sections)
 
 clinical_retriever = ClinicalRetriever()

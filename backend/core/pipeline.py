@@ -150,7 +150,9 @@ def node_rag_retrieve(state: PipelineState) -> PipelineState:
     hits = rag_cache.get(query=query, domain=domain, top_k=3)
     if hits is None:
         raw_hits = clinical_retriever.retrieve(query=query, domain=domain, top_k=6)
-        hits = clinical_reranker.rerank(query=query, hits=raw_hits, top_k=3)
+        reranked = clinical_reranker.rerank(query=query, hits=raw_hits, top_k=3)
+        # Drop weak/irrelevant chunks so rare-disease noise doesn't mislead the LLM
+        hits = [h for h in reranked if h.get("rerank_score", h.get("similarity", 1.0)) >= 0.35]
         rag_cache.set(query=query, domain=domain, hits=hits, top_k=3)
     sources = list({h.get("metadata", {}).get("source", "Clinical Knowledge Base") for h in hits})
     rag_ctx = clinical_retriever.format_for_prompt(hits)
@@ -168,10 +170,11 @@ async def _gather_supporting_note(supporting_agent, query: str, state: PipelineS
     try:
         note = await supporting_agent.process(
             query=(
-                f"Provide a concise 2-3 sentence supporting "
-                f"{supporting_agent.domain.replace('_', ' ')} perspective for: {query}"
+                f"In 1-2 short sentences, give the most important "
+                f"{supporting_agent.domain.replace('_', ' ')} consideration for: {query}"
             ),
-            context=None,
+            # Skip secondary RAG retrieval so supporting call stays fast (<2s)
+            context="internal reasoning only: rely on core clinical knowledge, keep it brief.",
             model=state.get("model"),
             api_key=state.get("api_key"),
             api_base=state.get("api_base"),
@@ -195,8 +198,9 @@ def _build_merged_context(
     if state.get("rag_context"):
         context_parts.append(
             "SYSTEM INSTRUCTION: The clinical reference below is for your internal reasoning only. "
-            "NEVER copy, quote, or print any header like [CLINICAL EVIDENCE], [Source N], [INTERNAL CLINICAL REFERENCE], "
-            "or any bracket-tag. Write a natural, patient-friendly response as if you already know this information.\n\n"
+            "Use it ONLY if it directly applies to the user's common symptoms — do NOT force rare genetic disorders "
+            "into your answer unless the user specifically asks about them. "
+            "NEVER copy, quote, or print any header or bracket-tag.\n\n"
             f"{state['rag_context']}"
         )
     if support_note and supporting_domain:
@@ -504,13 +508,15 @@ async def run_graph_stream(
 
     if cached is not None:
         recall_label = "Exact Cache Recall" if cache_type == "exact" else "Semantic Cache Recall"
+        cache_ms = round((time.time() - start) * 1000, 2)
         yield {"type": "stage_start",    "stage": "02_INTENT_ROUTER", "label": recall_label, "status": "PROCESSING"}
-        yield {"type": "stage_complete", "stage": "02_INTENT_ROUTER", "label": f"Specialist: {cached['domain'].upper()} ({recall_label})", "data": {"classified_domain": cached["domain"], "cache_hit": True, "cache_type": cache_type, "detail": recall_label, "status": "CLASSIFIED"}}
+        yield {"type": "stage_complete", "stage": "02_INTENT_ROUTER", "label": f"Specialist: {cached['domain'].upper()} ({recall_label})", "data": {"classified_domain": cached["domain"], "cache_hit": True, "cache_type": cache_type, "detail": recall_label, "latency_ms": cache_ms, "status": "CLASSIFIED"}}
+        yield {"type": "stage_complete", "stage": "03b_RAG_RERANKER", "label": "Skipped (Cached)", "data": {"cache_hit": True, "cache_type": cache_type, "detail": "Skipped (Cached)", "latency_ms": 0, "status": "COMPLETE"}}
         for ch in cached["response"]:
             yield {"type": "token", "token": ch}
-        yield {"type": "stage_complete", "stage": "03_CLINICAL_SPECIALIST", "label": recall_label, "data": {"cache_hit": True, "cache_type": cache_type, "detail": f"Recalled ({cache_type})", "status": "SYNTHESIZED"}}
-        yield {"type": "stage_complete", "stage": "04_SAFETY_GATE", "label": "Triage Gate", "data": {"detail": "Verified (Cached)", "status": "PASS"}}
-        yield {"type": "stage_complete", "stage": "05_OUTPUT_SAFETY_GUARDRAILS", "label": "Output Guardrail", "data": {"detail": "Verified (Cached)", "status": "PASS"}}
+        yield {"type": "stage_complete", "stage": "03_CLINICAL_SPECIALIST", "label": recall_label, "data": {"cache_hit": True, "cache_type": cache_type, "detail": f"Recalled ({cache_type})", "latency_ms": cache_ms, "status": "SYNTHESIZED"}}
+        yield {"type": "stage_complete", "stage": "04_SAFETY_GATE", "label": "Triage Gate", "data": {"detail": "Verified (Cached)", "latency_ms": 0, "status": "PASS"}}
+        yield {"type": "stage_complete", "stage": "05_OUTPUT_SAFETY_GUARDRAILS", "label": "Output Guardrail", "data": {"detail": "Verified (Cached)", "latency_ms": 0, "status": "PASS"}}
         yield {
             "type": "complete",
             "domain": cached["domain"],
