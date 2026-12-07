@@ -495,6 +495,8 @@ async def run_graph_stream(
         return
 
     # --- cache check (exact match, then semantic similarity) ---
+    yield {"type": "stage_start", "stage": "01b_CACHE_CHECK", "label": "Checking Exact & Semantic Cache", "status": "PROCESSING"}
+    t_cache = time.time()
     has_ctx = bool(context)
     safe_q = state.get("safe_query") or query
     cache_type = None
@@ -505,6 +507,13 @@ async def run_graph_stream(
         cached = semantic_cache.get(safe_q, has_context=has_ctx)
         if cached is not None:
             cache_type = "semantic"
+    cache_check_ms = round((time.time() - t_cache) * 1000, 2)
+
+    if cached is not None:
+        recall_label = "Exact Cache Hit" if cache_type == "exact" else "Semantic Cache Hit"
+        yield {"type": "stage_complete", "stage": "01b_CACHE_CHECK", "label": recall_label, "data": {"cache_hit": True, "cache_type": cache_type, "detail": recall_label, "latency_ms": cache_check_ms, "status": "HIT"}}
+    else:
+        yield {"type": "stage_complete", "stage": "01b_CACHE_CHECK", "label": "Cache Miss", "data": {"cache_hit": False, "detail": "Miss → Running Pipeline", "latency_ms": cache_check_ms, "status": "MISS"}}
 
     if cached is not None:
         recall_label = "Exact Cache Recall" if cache_type == "exact" else "Semantic Cache Recall"

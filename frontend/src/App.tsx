@@ -194,6 +194,7 @@ export default function App() {
     const initialStages: ExecutionStage[] = [
       { id: '00_INPUT_SAFETY', name: 'Input Guardrail', label: 'PII & Injection Scan', status: 'processing' },
       { id: '01_QUERY_INGESTION', name: 'Query Ingestion', label: 'Protocol Ingestion', status: 'pending' },
+      { id: '01b_CACHE_CHECK', name: 'Cache Lookup', label: 'Exact & Semantic Cache', status: 'pending' },
       { id: '02_INTENT_ROUTER', name: 'Intent Classifier', label: 'Taxonomy Routing', status: 'pending' },
       { id: '03b_RAG_RERANKER', name: 'RAG Reranker', label: 'Vector + Lexical Rerank', status: 'pending' },
       { id: '03_CLINICAL_SPECIALIST', name: 'Clinical Specialist', label: 'Synthesis & RAG', status: 'pending' },
@@ -331,13 +332,20 @@ export default function App() {
         }
       }
     } catch (err: any) {
+      setExecutionStages(prev => prev.map(st =>
+        st.id === '00_INPUT_SAFETY' && st.status === 'processing'
+          ? { ...st, status: 'flagged', detail: 'Blocked by Guardrail' }
+          : st
+      ));
+      const msg = err.message || 'Could not connect to the backend.';
+      const isGuardrailBlock = msg.includes('MediOrchestrator') || msg.includes('health-related');
       const errorMessage: ChatMessage = {
         id: (Date.now() + 1).toString(),
         sender: 'assistant',
-        content: `Pipeline Exception: ${err.message || 'Could not connect to the backend.'}`,
+        content: isGuardrailBlock ? msg : `Pipeline Exception: ${msg}`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         isSafe: false,
-        safetyNote: "Service Communication Error"
+        safetyNote: isGuardrailBlock ? "Input Guardrail" : "Service Communication Error"
       };
       setMessages(prev => [...prev, errorMessage]);
       setLastIsSafe(false);
