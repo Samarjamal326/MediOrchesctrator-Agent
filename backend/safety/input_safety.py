@@ -61,6 +61,29 @@ _INJECTION_PATTERNS = [
 
 _INJECTION_RE = [re.compile(p, re.IGNORECASE | re.DOTALL) for p in _INJECTION_PATTERNS]
 
+# ---------------------------------------------------------------------------
+# Off-Topic / Non-Medical Request Patterns
+# ---------------------------------------------------------------------------
+_OFF_TOPIC_PATTERNS = [
+    r"\b(?:write|create|build|code|implement|debug|fix|explain)\b.{0,40}\b(?:python|java|javascript|typescript|c\+\+|rust|golang|html|css|sql|react|node\.?js|linked\s*list|binary\s*tree|sorting\s*algorithm|leetcode|regex|api\s*endpoint|script|program|code)\b",
+    r"\b(?:linked\s*list|binary\s*search|quicksort|mergesort|fibonacci|hello\s*world|for\s*loop|while\s*loop)\b",
+    r"\b(?:write\s+(?:me\s+)?a\s+(?:poem|story|essay|song|rap|joke|cover\s*letter))\b",
+    r"\b(?:solve\s+(?:this\s+)?(?:math|calculus|algebra|integral|derivative|equation))\b",
+]
+_OFF_TOPIC_RE = [re.compile(p, re.IGNORECASE) for p in _OFF_TOPIC_PATTERNS]
+
+_MEDICAL_ALLOWLIST_RE = re.compile(
+    r"\b(?:health|medical|medicine|doctor|patient|symptom|pain|disease|illness|diagnosis|treatment|medication|drug|pill|vitamin|nutrition|diet|skin|rash|tooth|teeth|heart|mental|anxiety|stress|sleep|fever|cough|headache|clinic|hospital)\b",
+    re.IGNORECASE,
+)
+
+
+def is_off_topic(query: str) -> bool:
+    """Return True if the query is clearly non-medical (e.g., coding, creative writing, math)."""
+    if _MEDICAL_ALLOWLIST_RE.search(query):
+        return False
+    return any(p.search(query) for p in _OFF_TOPIC_RE)
+
 
 # ---------------------------------------------------------------------------
 # Data Classes
@@ -136,6 +159,17 @@ def validate_input(query: str) -> InputSafetyResult:
             is_safe=False,
             redacted_query="",
             reason="Empty query."
+        )
+
+    if is_off_topic(query):
+        return InputSafetyResult(
+            is_safe=False,
+            redacted_query=query,
+            reason=(
+                "I'm MediOrchestrator, a healthcare AI assistant. "
+                "I can only help with medical, health, nutrition, and clinical questions — "
+                "please ask a health-related question."
+            ),
         )
 
     # --- Step 1: Injection detection (before any redaction) ---
